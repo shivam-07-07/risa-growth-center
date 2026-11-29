@@ -111,7 +111,7 @@ RULES
   }
 
   // ---------------- providers ----------------
-  let lastGoodModel = null;
+  let lastGoodModel = null; const retired = new Set();
   async function runGemini(ctx, history, cfg, onStep) {
     const t0 = Date.now(); const DEADLINE = 70000; let noThinking = false;
     const tools = makeTools(ctx); const trace = [];
@@ -136,30 +136,31 @@ RULES
       if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; } return j;
     };
     // Resilience: retry transient overload (503/429/high demand) once, then fall back to other models; also fall back on unknown model (404)
-    const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+    const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-flash-latest', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
     const transient = (e) => e.status === 504 || e.status === 502 || e.status === 503 || e.status === 429 || e.status === 500 || /high demand|overloaded|unavailable|try again later|resource.?exhausted|quota|rate/i.test(e.message);
     const missing = (e) => e.status === 404 || /not found|not supported|unknown model|no longer available|deprecated|retired/i.test(e.message);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const callWithFallback = async (body) => {
       let sticky = null; try { sticky = localStorage.getItem('gc_last_good_model'); } catch (e) { sticky = lastGoodModel; }
       sticky = sticky || lastGoodModel;
-      const models = Array.from(new Set([sticky, cfg.model].concat(FALLBACK_MODELS).filter(Boolean)));
-      let last;
+      const models = Array.from(new Set([sticky, cfg.model].concat(FALLBACK_MODELS).filter(Boolean))).filter((m) => !retired.has(m));
+      let last; const errs = [];
       for (let i = 0; i < models.length; i++) {
         cfg.model = models[i];
         for (let attempt = 0; attempt < 2; attempt++) {
           try { if (onStep) onStep('Asking ' + cfg.model + '…'); const out = await call(body); lastGoodModel = cfg.model; try { localStorage.setItem('gc_last_good_model', cfg.model); } catch (e) { /* no storage */ } return out; } catch (e) {
-            last = e;
-            if (e.final) throw e;
+            last = e; errs.push(cfg.model + ': ' + String(e.message).split('.')[0].slice(0, 90));
+            if (e.final) { e.message += ' | tried ' + errs.join(' ; '); throw e; }
             if (!noThinking && /thinking/i.test(e.message)) { noThinking = true; attempt--; continue; }
-            if (missing(e)) break;                       // try next model
-            if (!transient(e)) throw e;                  // real error (bad key etc.)
+            if (missing(e)) { retired.add(cfg.model); break; } // try next model
+            if (!transient(e)) { e.message = cfg.model + ': ' + e.message; throw e; } // real error (bad key etc.)
             if (attempt === 0 && i === 0) { await sleep(800); continue; } // one retry on the preferred model
             break;                                       // move on to next model
           }
         }
       }
-      throw last;
+      const quota = errs.some((x) => /quota|exhausted|rate|429/i.test(x));
+      const agg = new Error((quota ? 'Gemini free-tier limit reached. ' : 'All Gemini models busy or unavailable. ') + 'Tried ' + errs.join(' ; ')); agg.status = last && last.status; throw agg;
     };
     for (let step = 0; step < 6; step++) {
       const j = await callWithFallback({ systemInstruction: { parts: [{ text: systemPrompt(ctx) }] }, contents, tools: [{ functionDeclarations: decl }] });
