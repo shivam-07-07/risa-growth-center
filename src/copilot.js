@@ -124,13 +124,27 @@ RULES
       else r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body) });
       const j = await r.json(); if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; } return j;
     };
-    const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash'];
+    // Resilience: retry transient overload (503/429/high demand) once, then fall back to other models; also fall back on unknown model (404)
+    const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+    const transient = (e) => e.status === 503 || e.status === 429 || e.status === 500 || /high demand|overloaded|unavailable|try again later|resource.?exhausted|quota|rate/i.test(e.message);
+    const missing = (e) => e.status === 404 || /not found|not supported|unknown model/i.test(e.message);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const callWithFallback = async (body) => {
-      try { return await call(body); } catch (e) {
-        if (!(e.status === 404 || /not found|not supported|unknown model/i.test(e.message))) throw e;
-        for (const m of FALLBACK_MODELS) { if (m === cfg.model) continue; try { const j = await (cfg.model = m, call(body)); return j; } catch (e2) { if (!(e2.status === 404 || /not found|not supported/i.test(e2.message))) throw e2; } }
-        throw e;
+      const models = [cfg.model].concat(FALLBACK_MODELS.filter((m) => m !== cfg.model));
+      let last;
+      for (let i = 0; i < models.length; i++) {
+        cfg.model = models[i];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try { return await call(body); } catch (e) {
+            last = e;
+            if (missing(e)) break;                       // try next model
+            if (!transient(e)) throw e;                  // real error (bad key etc.)
+            if (attempt === 0 && i === 0) { await sleep(1500); continue; } // one retry on the preferred model
+            break;                                       // move on to next model
+          }
+        }
       }
+      throw last;
     };
     for (let step = 0; step < 8; step++) {
       const j = await callWithFallback({ systemInstruction: { parts: [{ text: systemPrompt(ctx) }] }, contents, tools: [{ functionDeclarations: decl }], generationConfig: { temperature: 0.2 } });
