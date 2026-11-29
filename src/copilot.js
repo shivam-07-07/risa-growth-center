@@ -113,21 +113,32 @@ RULES
   // ---------------- providers ----------------
   async function runGemini(ctx, history, cfg) {
     const tools = makeTools(ctx); const trace = [];
-    const decl = tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    // Gemini rejects OBJECT schemas with empty properties: drop empty top-level params, send nested free-form objects as JSON strings
+    const clean = (sch) => { if (!sch || sch.type !== 'object') return sch; const props = {}; for (const [k, v] of Object.entries(sch.properties || {})) props[k] = (v.type === 'object' && !Object.keys(v.properties || {}).length) ? { type: 'string', description: (v.description || '') + ' (JSON object encoded as a string, e.g. {"title":"…","owner_name":"…"})' } : v; return { ...sch, properties: props }; };
+    const decl = tools.map((t) => { const d = { name: t.name, description: t.description }; if (t.parameters && Object.keys(t.parameters.properties || {}).length) d.parameters = clean(t.parameters); return d; });
+    const fixArgs = (a) => { a = { ...(a || {}) }; for (const [k, v] of Object.entries(a)) if (typeof v === 'string' && /^\s*\{/.test(v)) { try { a[k] = JSON.parse(v); } catch (e) { /* keep string */ } } return a; };
     const contents = history.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
     const call = async (body) => {
       let r;
       if (cfg.mode === 'proxy') r = await fetch('/api/gemini', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: cfg.model, body }) });
       else r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body) });
-      const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || ('HTTP ' + r.status)); return j;
+      const j = await r.json(); if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; } return j;
+    };
+    const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash'];
+    const callWithFallback = async (body) => {
+      try { return await call(body); } catch (e) {
+        if (!(e.status === 404 || /not found|not supported|unknown model/i.test(e.message))) throw e;
+        for (const m of FALLBACK_MODELS) { if (m === cfg.model) continue; try { const j = await (cfg.model = m, call(body)); return j; } catch (e2) { if (!(e2.status === 404 || /not found|not supported/i.test(e2.message))) throw e2; } }
+        throw e;
+      }
     };
     for (let step = 0; step < 8; step++) {
-      const j = await call({ systemInstruction: { parts: [{ text: systemPrompt(ctx) }] }, contents, tools: [{ functionDeclarations: decl }], generationConfig: { temperature: 0.2 } });
+      const j = await callWithFallback({ systemInstruction: { parts: [{ text: systemPrompt(ctx) }] }, contents, tools: [{ functionDeclarations: decl }], generationConfig: { temperature: 0.2 } });
       const cand = j.candidates && j.candidates[0]; const parts = (cand && cand.content && cand.content.parts) || [];
       const fcs = parts.filter((p) => p.functionCall);
       if (!fcs.length) return { text: parts.map((p) => p.text || '').join('').trim() || '(no answer)', trace, provider: 'Gemini ' + cfg.model + (cfg.mode === 'proxy' ? ' (server proxy)' : ' (your key)') };
       contents.push({ role: 'model', parts });
-      const respParts = fcs.map((p) => { const t = tools.find((x) => x.name === p.functionCall.name); const out = t ? t.run(p.functionCall.args || {}) : { error: 'unknown tool' }; trace.push({ tool: p.functionCall.name, args: p.functionCall.args, result: out }); return { functionResponse: { name: p.functionCall.name, response: { result: out } } }; });
+      const respParts = fcs.map((p) => { const t = tools.find((x) => x.name === p.functionCall.name); const args = fixArgs(p.functionCall.args); const out = t ? t.run(args) : { error: 'unknown tool' }; trace.push({ tool: p.functionCall.name, args, result: out }); return { functionResponse: { name: p.functionCall.name, response: { result: out } } }; });
       contents.push({ role: 'user', parts: respParts });
     }
     return { text: 'I hit the tool-step limit before finishing. Please narrow the question.', trace, provider: 'Gemini' };
