@@ -111,8 +111,9 @@ RULES
   }
 
   // ---------------- providers ----------------
+  let lastGoodModel = null;
   async function runGemini(ctx, history, cfg, onStep) {
-    const t0 = Date.now(); const DEADLINE = 45000; let noThinking = false;
+    const t0 = Date.now(); const DEADLINE = 70000; let noThinking = false;
     const tools = makeTools(ctx); const trace = [];
     // Gemini rejects OBJECT schemas with empty properties: drop empty top-level params, send nested free-form objects as JSON strings
     const clean = (sch) => { if (!sch || sch.type !== 'object') return sch; const props = {}; for (const [k, v] of Object.entries(sch.properties || {})) props[k] = (v.type === 'object' && !Object.keys(v.properties || {}).length) ? { type: 'string', description: (v.description || '') + ' (JSON object encoded as a string, e.g. {"title":"…","owner_name":"…"})' } : v; return { ...sch, properties: props }; };
@@ -121,11 +122,11 @@ RULES
     const contents = history.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
     const call = async (body) => {
       let r;
-      const left = DEADLINE - (Date.now() - t0); if (left < 3000) { const e = new Error('AI took longer than 45 seconds'); e.status = 504; e.final = true; throw e; }
+      const left = DEADLINE - (Date.now() - t0); if (left < 3000) { const e = new Error('AI took longer than 70 seconds'); e.status = 504; e.final = true; throw e; }
       const gc = { temperature: 0.2 };
       if (!noThinking) { if (/^gemini-3|flash-latest/.test(cfg.model)) gc.thinkingConfig = { thinkingLevel: 'low' }; else if (/^gemini-2\.5/.test(cfg.model)) gc.thinkingConfig = { thinkingBudget: 0 }; }
       body = { ...body, generationConfig: gc };
-      const ac = typeof AbortController !== 'undefined' ? new AbortController() : null; const timer = ac ? setTimeout(() => ac.abort(), Math.min(25000, left)) : null;
+      const ac = typeof AbortController !== 'undefined' ? new AbortController() : null; const timer = ac ? setTimeout(() => ac.abort(), Math.min(30000, left)) : null;
       try {
         if (cfg.mode === 'proxy') r = await fetch('/api/gemini', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: cfg.model, body }), signal: ac && ac.signal });
         else r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body), signal: ac && ac.signal });
@@ -140,12 +141,14 @@ RULES
     const missing = (e) => e.status === 404 || /not found|not supported|unknown model|no longer available|deprecated|retired/i.test(e.message);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const callWithFallback = async (body) => {
-      const models = [cfg.model].concat(FALLBACK_MODELS.filter((m) => m !== cfg.model));
+      let sticky = null; try { sticky = localStorage.getItem('gc_last_good_model'); } catch (e) { sticky = lastGoodModel; }
+      sticky = sticky || lastGoodModel;
+      const models = Array.from(new Set([sticky, cfg.model].concat(FALLBACK_MODELS).filter(Boolean)));
       let last;
       for (let i = 0; i < models.length; i++) {
         cfg.model = models[i];
         for (let attempt = 0; attempt < 2; attempt++) {
-          try { if (onStep) onStep('Asking ' + cfg.model + '…'); return await call(body); } catch (e) {
+          try { if (onStep) onStep('Asking ' + cfg.model + '…'); const out = await call(body); lastGoodModel = cfg.model; try { localStorage.setItem('gc_last_good_model', cfg.model); } catch (e) { /* no storage */ } return out; } catch (e) {
             last = e;
             if (e.final) throw e;
             if (!noThinking && /thinking/i.test(e.message)) { noThinking = true; attempt--; continue; }
@@ -223,6 +226,16 @@ RULES
       const vm = q.match(/(?:₹|rs\.?|inr)\s*([\d,.]+)\s*(l|lakh|k)?/i); let val; if (vm) { val = parseFloat(vm[1].replace(/,/g, '')); if (/l/i.test(vm[2] || '')) val *= 1e5; if (/k/i.test(vm[2] || '')) val *= 1e3; }
       run('propose_action', { action_type: 'update_opportunity', payload: { opportunity_id: o.opportunity_id, stage: map[stageWord], ...(val ? { proposed_value_inr: Math.round(val) } : {}) }, rationale: 'User request' });
       return out(`Drafted an update for **${o.opportunity_name}** (${o.opportunity_id}): ${o.stage} → **${map[stageWord]}**${val ? ' at ' + L(val) : ''}. It is recorded as a new history version effective ${ctx.asOf()} **after you click Confirm**; the dashboard, funnel and forecast will recompute.`);
+    }
+    if (/\b(pause|stop)\b/.test(q) && !camp && /\b(both|them|those|all|these|the stop|recommended|underperform)/.test(q)) {
+      const stops = ctx.S(ctx.asOf()).campaigns.filter((c) => c.verdict.v === 'STOP' && c.status !== 'paused');
+      if (!stops.length) return out('No campaigns currently have a STOP verdict, so there is nothing to pause.');
+      stops.forEach((c) => run('propose_action', { action_type: 'update_campaign', payload: { sponsor_campaign_id: c.sponsor_campaign_id, status: 'paused' }, rationale: c.verdict.why }));
+      return out(`Drafted pausing the ${stops.length} STOP campaign(s) — **nothing changes until you click Confirm** on each card:\n\n` + stops.map((c) => `- **${c.campaign_name}** (${c.sponsor_campaign_id}): ${c.verdict.why}`).join('\n'));
+    }
+    if (/^\s*(yes|yep|yeah|ok|okay|sure|go ahead|do it|please do|confirm)\b/.test(q) && q.split(' ').length <= 6 && mem.lastRec) {
+      run('propose_action', { action_type: 'create_task', payload: { title: mem.lastRec, owner_name: mem.lastOwner || 'Riya Kapoor', due_at: ctx.Engine.addDays(ctx.asOf() + 'T12:00:00', 3).slice(0, 10), priority: 'high', linked_type: 'insight' }, rationale: 'Follow-up to the previous recommendation' });
+      return out(`Drafted a task for the last recommendation — **click Confirm to create it**:\n\n- ${mem.lastRec}`);
     }
     if (/\b(pause|stop|resume|reactivate)\b/.test(q) && camp && /\b(campaign|it|now|the)\b/.test(q) && !/\bshould\b|\?$/.test(q.trim())) {
       const status = /resume|reactivate/.test(q) ? 'active' : 'paused';

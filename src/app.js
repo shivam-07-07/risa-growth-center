@@ -294,9 +294,11 @@
   function md(t) {
     t = esc(t);
     t = t.replace(/^\|(.+)\|\s*\n\|[-| :]+\|\s*\n((?:\|.*\|\s*\n?)*)/gm, (m, h, body) => `<table class="mdt"><thead><tr>${h.split('|').map((x) => `<th>${x.trim()}</th>`).join('')}</tr></thead><tbody>${body.trim().split('\n').map((r) => `<tr>${r.replace(/^\||\|\s*$/g, '').split('|').map((x) => `<td>${x.trim()}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
-    t = t.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[\s(>])_([^_\n]+?)_(?=[\s.,)<]|$)/gm, '$1<i>$2</i>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>').replace(/`([^`]+)`/g, '<code>$1</code>');
+    t = t.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[\s(>])_([^_\n]+?)_(?=[\s.,)<]|$)/gm, '$1<i>$2</i>').replace(/`([^`]+)`/g, '<code>$1</code>');
     t = t.replace(/^#{1,4} (.+)$/gm, '<h4>$1</h4>');
-    t = t.replace(/(?:^|\n)((?:\s*[-•] .+(?:\n|$))+)/g, (m, b) => '\n<ul>' + b.trim().split('\n').map((l) => `<li>${l.replace(/^\s*[-•] /, '')}</li>`).join('') + '</ul>');
+    t = t.replace(/(?:^|\n)((?:[ \t]*[-•*] .+(?:\n|$))+)/g, (m, b) => '\n<ul>' + b.trim().split('\n').map((l) => `<li>${l.replace(/^\s*[-•*] /, '')}</li>`).join('') + '</ul>');
+    t = t.replace(/^-{3,}$/gm, '<hr>');
+    t = t.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, '$1<i>$2</i>');
     t = t.replace(/(?:^|\n)((?:\s*\d+\. .+(?:\n|$))+)/g, (m, b) => '\n<ol>' + b.trim().split('\n').map((l) => `<li>${l.replace(/^\s*\d+\. /, '')}</li>`).join('') + '</ol>');
     return t.replace(/\n{2,}/g, '<br><br>').replace(/\n/g, '<br>').replace(/<br>(<\/?(ul|ol|table|h4))/g, '$1').replace(/(<\/(ul|ol|table|h4)>)<br>/g, '$1');
   }
