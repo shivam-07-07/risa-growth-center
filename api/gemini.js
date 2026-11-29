@@ -13,7 +13,8 @@ module.exports = async function handler(req, res) {
     const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(payload.body)
     });
-    const j = await r.json();
+    const text = await r.text();
+    let j; try { j = JSON.parse(text); } catch (e) { j = { error: { message: 'Gemini returned a non-JSON response (' + r.status + ')' } }; }
     return res.status(r.status).json(j);
   } catch (e) {
     return res.status(502).json({ error: { message: 'Upstream error: ' + e.message } });

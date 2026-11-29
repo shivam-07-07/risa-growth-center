@@ -282,7 +282,7 @@
   }
 
   // ---------- copilot ----------
-  let proxyOk = false, busy = false; const mem = {};
+  let proxyOk = false, busy = false, busyText = '', busySince = 0, busyTick = null; const mem = {};
   function providerName() {
     const st = state.settings;
     if (st.provider === 'offline') return 'Offline analyst (deterministic)';
@@ -303,24 +303,25 @@
   function renderChat() {
     const box = $('#chatlog'); if (!box) return;
     box.innerHTML = (state.chat.length ? '' : `<div class="hello"><b>Growth Analyst</b> — I answer from the live data at the selected date, show my evidence, and can draft tasks or pipeline changes for you to confirm.<div class="sugg">${['How are we doing vs goal?', 'Which campaigns should we scale or stop?', 'Where is the funnel leaking?', 'Show stale negotiations', 'Tell me about Beardo', 'Forecast as of 1 March', 'Why did Cedar Studio lose?'].map((q) => `<span class="chip" data-act="ask" data-q="${esc(q)}">${esc(q)}</span>`).join('')}</div></div>`) +
-      state.chat.map((m, i) => m.role === 'user' ? `<div class="msg u">${esc(m.content)}</div>` : `<div class="msg a">${md(m.content)}<div class="meta">${esc(m.provider || '')}${m.asOf ? ' · as of ' + m.asOf : ''}${m.trace && m.trace.length ? ` · <a href="#" data-act="trace" data-i="${i}">evidence: ${m.trace.length} tool call(s)</a>` : ''}</div>${m.showTrace ? `<pre class="trace">${esc(m.trace.map((t) => `▶ ${t.tool}(${JSON.stringify(t.args || {})})\n${JSON.stringify(t.result).slice(0, 1200)}${JSON.stringify(t.result).length > 1200 ? '…' : ''}`).join('\n\n'))}</pre>` : ''}${(m.pending || []).map((pid) => { const a = pending.find((x) => x.id === pid); if (!a) return ''; return `<div class="pa ${a.state}"><div><b>Proposed ${esc(a.action_type.replace('_', ' '))}</b><div class="xs">${Object.entries(a.payload || {}).filter(([k, v]) => v != null && v !== '').map(([k, v]) => `${esc(k.replace(/_/g, ' '))}: <b>${esc(v)}</b>`).join(' · ')}</div><div class="xs muted">${esc(a.rationale || '')}</div></div>${a.state === 'pending' ? `<div class="btns"><button class="sm" data-act="pa-ok" data-id="${a.id}">Confirm</button><button class="sm ghost" data-act="pa-no" data-id="${a.id}">Dismiss</button></div>` : `<b class="pst ${a.state === 'confirmed' ? 'okc' : 'muted'}">${a.state === 'confirmed' ? '✓ confirmed & saved' : a.state}</b>`}</div>`; }).join('')}</div>`).join('') + (busy ? '<div class="msg a typing">Analysing live data…</div>' : '');
+      state.chat.map((m, i) => m.role === 'user' ? `<div class="msg u">${esc(m.content)}</div>` : `<div class="msg a">${md(m.content)}<div class="meta">${esc(m.provider || '')}${m.asOf ? ' · as of ' + m.asOf : ''}${m.trace && m.trace.length ? ` · <a href="#" data-act="trace" data-i="${i}">evidence: ${m.trace.length} tool call(s)</a>` : ''}</div>${m.showTrace ? `<pre class="trace">${esc(m.trace.map((t) => `▶ ${t.tool}(${JSON.stringify(t.args || {})})\n${JSON.stringify(t.result).slice(0, 1200)}${JSON.stringify(t.result).length > 1200 ? '…' : ''}`).join('\n\n'))}</pre>` : ''}${(m.pending || []).map((pid) => { const a = pending.find((x) => x.id === pid); if (!a) return ''; return `<div class="pa ${a.state}"><div><b>Proposed ${esc(a.action_type.replace('_', ' '))}</b><div class="xs">${Object.entries(a.payload || {}).filter(([k, v]) => v != null && v !== '').map(([k, v]) => `${esc(k.replace(/_/g, ' '))}: <b>${esc(v)}</b>`).join(' · ')}</div><div class="xs muted">${esc(a.rationale || '')}</div></div>${a.state === 'pending' ? `<div class="btns"><button class="sm" data-act="pa-ok" data-id="${a.id}">Confirm</button><button class="sm ghost" data-act="pa-no" data-id="${a.id}">Dismiss</button></div>` : `<b class="pst ${a.state === 'confirmed' ? 'okc' : 'muted'}">${a.state === 'confirmed' ? '✓ confirmed & saved' : a.state}</b>`}</div>`; }).join('')}</div>`).join('') + (busy ? `<div class="msg a typing">${esc(busyText || 'Analysing live data…')} <span class="xs">${busySince ? Math.round((Date.now() - busySince) / 1000) + 's' : ''}</span></div>` : '');
     box.scrollTop = box.scrollHeight;
     const pn = $('#provbadge'); if (pn) pn.textContent = providerName();
   }
   async function ask(q) {
     if (!q || busy) return; openChat(true);
-    state.chat.push({ role: 'user', content: q }); busy = true; renderChat();
+    state.chat.push({ role: 'user', content: q }); busy = true; busyText = ''; busySince = Date.now(); busyTick = setInterval(renderChat, 1000); renderChat();
+    const onStep = (txt) => { busyText = txt; renderChat(); };
     const before = pending.length; let res;
     const hist = state.chat.filter((m) => m.role === 'user' || m.role === 'assistant').slice(-10).map((m) => ({ role: m.role, content: m.content }));
     const st = state.settings;
     try {
-      if (st.provider !== 'offline' && st.provider === 'auto' && proxyOk) res = await C.runGemini(ctx, hist, { mode: 'proxy', model: st.geminiModel });
-      else if (st.provider !== 'offline' && st.geminiKey) res = await C.runGemini(ctx, hist, { mode: 'key', key: st.geminiKey, model: st.geminiModel });
+      if (st.provider !== 'offline' && st.provider === 'auto' && proxyOk) res = await C.runGemini(ctx, hist, { mode: 'proxy', model: st.geminiModel }, onStep);
+      else if (st.provider !== 'offline' && st.geminiKey) res = await C.runGemini(ctx, hist, { mode: 'key', key: st.geminiKey, model: st.geminiModel }, onStep);
       else res = C.offlineAnswer(ctx, q, mem);
     } catch (e) {
       const off = C.offlineAnswer(ctx, q, mem); res = { ...off, text: `_AI backend error (${esc(e.message || e.code || e)}); answered by the offline analyst instead._\n\n` + off.text };
     }
-    busy = false;
+    busy = false; clearInterval(busyTick); busyText = '';
     state.chat.push({ role: 'assistant', content: res.text, trace: res.trace, provider: res.provider, asOf: state.asOf, pending: pending.slice(before).map((p) => p.id) });
     save(); renderChat();
   }

@@ -111,7 +111,8 @@ RULES
   }
 
   // ---------------- providers ----------------
-  async function runGemini(ctx, history, cfg) {
+  async function runGemini(ctx, history, cfg, onStep) {
+    const t0 = Date.now(); const DEADLINE = 45000; let noThinking = false;
     const tools = makeTools(ctx); const trace = [];
     // Gemini rejects OBJECT schemas with empty properties: drop empty top-level params, send nested free-form objects as JSON strings
     const clean = (sch) => { if (!sch || sch.type !== 'object') return sch; const props = {}; for (const [k, v] of Object.entries(sch.properties || {})) props[k] = (v.type === 'object' && !Object.keys(v.properties || {}).length) ? { type: 'string', description: (v.description || '') + ' (JSON object encoded as a string, e.g. {"title":"…","owner_name":"…"})' } : v; return { ...sch, properties: props }; };
@@ -120,13 +121,22 @@ RULES
     const contents = history.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
     const call = async (body) => {
       let r;
-      if (cfg.mode === 'proxy') r = await fetch('/api/gemini', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: cfg.model, body }) });
-      else r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body) });
-      const j = await r.json(); if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; } return j;
+      const left = DEADLINE - (Date.now() - t0); if (left < 3000) { const e = new Error('AI took longer than 45 seconds'); e.status = 504; e.final = true; throw e; }
+      const gc = { temperature: 0.2 };
+      if (!noThinking) { if (/^gemini-3|flash-latest/.test(cfg.model)) gc.thinkingConfig = { thinkingLevel: 'low' }; else if (/^gemini-2\.5/.test(cfg.model)) gc.thinkingConfig = { thinkingBudget: 0 }; }
+      body = { ...body, generationConfig: gc };
+      const ac = typeof AbortController !== 'undefined' ? new AbortController() : null; const timer = ac ? setTimeout(() => ac.abort(), Math.min(25000, left)) : null;
+      try {
+        if (cfg.mode === 'proxy') r = await fetch('/api/gemini', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: cfg.model, body }), signal: ac && ac.signal });
+        else r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key }, body: JSON.stringify(body), signal: ac && ac.signal });
+      } catch (fe) { const e = new Error(fe && fe.name === 'AbortError' ? 'Gemini did not respond in time' : String(fe.message || fe)); e.status = 504; throw e; } finally { if (timer) clearTimeout(timer); }
+      const raw = await r.text(); let j;
+      try { j = JSON.parse(raw); } catch (pe) { const e = new Error(/timeout|FUNCTION_INVOCATION/i.test(raw) ? 'Server time limit reached (' + r.status + ')' : 'Server returned a non-JSON response (' + r.status + ')'); e.status = r.status >= 500 || !r.ok ? (r.status || 504) : 502; throw e; }
+      if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; } return j;
     };
     // Resilience: retry transient overload (503/429/high demand) once, then fall back to other models; also fall back on unknown model (404)
     const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
-    const transient = (e) => e.status === 503 || e.status === 429 || e.status === 500 || /high demand|overloaded|unavailable|try again later|resource.?exhausted|quota|rate/i.test(e.message);
+    const transient = (e) => e.status === 504 || e.status === 502 || e.status === 503 || e.status === 429 || e.status === 500 || /high demand|overloaded|unavailable|try again later|resource.?exhausted|quota|rate/i.test(e.message);
     const missing = (e) => e.status === 404 || /not found|not supported|unknown model|no longer available|deprecated|retired/i.test(e.message);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const callWithFallback = async (body) => {
@@ -135,23 +145,26 @@ RULES
       for (let i = 0; i < models.length; i++) {
         cfg.model = models[i];
         for (let attempt = 0; attempt < 2; attempt++) {
-          try { return await call(body); } catch (e) {
+          try { if (onStep) onStep('Asking ' + cfg.model + '…'); return await call(body); } catch (e) {
             last = e;
+            if (e.final) throw e;
+            if (!noThinking && /thinking/i.test(e.message)) { noThinking = true; attempt--; continue; }
             if (missing(e)) break;                       // try next model
             if (!transient(e)) throw e;                  // real error (bad key etc.)
-            if (attempt === 0 && i === 0) { await sleep(1500); continue; } // one retry on the preferred model
+            if (attempt === 0 && i === 0) { await sleep(800); continue; } // one retry on the preferred model
             break;                                       // move on to next model
           }
         }
       }
       throw last;
     };
-    for (let step = 0; step < 8; step++) {
-      const j = await callWithFallback({ systemInstruction: { parts: [{ text: systemPrompt(ctx) }] }, contents, tools: [{ functionDeclarations: decl }], generationConfig: { temperature: 0.2 } });
+    for (let step = 0; step < 6; step++) {
+      const j = await callWithFallback({ systemInstruction: { parts: [{ text: systemPrompt(ctx) }] }, contents, tools: [{ functionDeclarations: decl }] });
       const cand = j.candidates && j.candidates[0]; const parts = (cand && cand.content && cand.content.parts) || [];
       const fcs = parts.filter((p) => p.functionCall);
       if (!fcs.length) return { text: parts.map((p) => p.text || '').join('').trim() || '(no answer)', trace, provider: 'Gemini ' + cfg.model + (cfg.mode === 'proxy' ? ' (server proxy)' : ' (your key)') };
       contents.push({ role: 'model', parts });
+      if (onStep) onStep('Reading data: ' + fcs.map((p) => p.functionCall.name.replace(/_/g, ' ')).join(', ') + '…');
       const respParts = fcs.map((p) => { const t = tools.find((x) => x.name === p.functionCall.name); const args = fixArgs(p.functionCall.args); const out = t ? t.run(args) : { error: 'unknown tool' }; trace.push({ tool: p.functionCall.name, args, result: out }); return { functionResponse: { name: p.functionCall.name, response: { result: out } } }; });
       contents.push({ role: 'user', parts: respParts });
     }
