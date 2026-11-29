@@ -1,0 +1,12 @@
+import json,os
+d=os.path.dirname(os.path.abspath(__file__))
+src=lambda f: open(os.path.join(d,'src',f)).read()
+data=open(os.path.join(d,'data.json')).read().replace('<','\\u003c')
+html=src('shell.html')
+def safe(js): return js.replace('</script','<\\/script')
+html=html.replace('<script>/*DATA*/</script>','<script>window.SOURCE_DATA='+data+';</script>')
+html=html.replace('<script>/*ENGINE*/</script>','<script>'+safe(src('engine.js'))+'</script>')
+html=html.replace('<script>/*COPILOT*/</script>','<script>'+safe(src('copilot.js'))+'</script>')
+html=html.replace('<script>/*APP*/</script>','<script>'+safe(src('app.js'))+'</script>')
+open(os.path.join(d,'index.html'),'w').write(html)
+print('built',len(html))
