@@ -7,7 +7,7 @@ module.exports = async function handler(req, res) {
   if (!key) return res.status(503).json({ error: { message: 'GEMINI_API_KEY not configured' } });
   let payload = req.body;
   if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch (e) { payload = {}; } }
-  const model = (payload && payload.model) || 'gemini-3.5-flash';
+  const model = (payload && payload.model) || 'gemini-3.8-flash';
   if (!/^[a-z0-9.\-]+$/i.test(model)) return res.status(400).json({ error: { message: 'bad model' } });
   try {
     const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
