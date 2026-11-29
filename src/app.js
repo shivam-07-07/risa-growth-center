@@ -18,7 +18,7 @@
   ];
 
   // ---------- state ----------
-  const DEFAULT = { ops: [], asOf: '2025-04-20', view: 'overview', settings: { provider: 'auto', geminiKey: '', geminiModel: 'gemini-3.5-flash' }, chat: [], plan: null };
+  const DEFAULT = { ops: [], asOf: '2025-04-20', view: 'overview', settings: { provider: 'auto', geminiKey: '', geminiModel: 'gemini-3.8-flash' }, chat: [], plan: null };
   let state; try { state = Object.assign({}, DEFAULT, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { state = { ...DEFAULT }; }
   state.settings = Object.assign({}, DEFAULT.settings, state.settings || {});
   let storageOk = true;
@@ -353,7 +353,7 @@
       export: () => { const txt = JSON.stringify({ exported_at: new Date().toISOString(), ops: state.ops }, null, 2); $('#modal').innerHTML = `<div class="mbox"><h3>Export changes (${state.ops.length})</h3><p class="muted sm">Copy this JSON and keep it; Import restores it on any device.</p><textarea id="exptxt" readonly style="width:100%;height:260px;font:11px monospace">${esc(txt)}</textarea><div class="btns"><button data-act="copyexp">Copy</button><button class="ghost" data-act="dlexp">Download file</button><button class="ghost" data-act="close-modal">Close</button></div></div>`; $('#modal').classList.add('on'); },
       copyexp: () => { const el = $('#exptxt'); el.select(); try { navigator.clipboard.writeText(el.value).then(() => toast('Copied'), () => toast('Select and copy manually', 'err')); } catch (er) { toast('Select and copy manually', 'err'); } },
       dlexp: () => { try { const b = new Blob([$('#exptxt').value], { type: 'application/json' }); const l = document.createElement('a'); l.href = URL.createObjectURL(b); l.download = 'growth-center-changes.json'; l.click(); } catch (er) { toast('Download blocked here — use Copy', 'err'); } },
-      'save-settings': () => { state.settings.provider = $('#set-provider').value; state.settings.geminiKey = $('#set-key').value.trim(); state.settings.geminiModel = $('#set-model').value.trim() || 'gemini-3.5-flash'; save(); render(); toast('Settings saved · ' + providerName()); },
+      'save-settings': () => { state.settings.provider = $('#set-provider').value; state.settings.geminiKey = $('#set-key').value.trim(); state.settings.geminiModel = $('#set-model').value.trim() || 'gemini-3.8-flash'; save(); render(); toast('Settings saved · ' + providerName()); },
       'plan-reset': () => { state.plan = null; state.planCollect = null; save(); render(); },
       chat: () => openChat(), 'pa-ok': () => confirmPending(id), 'pa-no': () => { const p = pending.find((x) => x.id === id); if (p) p.state = 'dismissed'; renderChat(); },
       trace: () => { const m = state.chat[+t.dataset.i]; m.showTrace = !m.showTrace; renderChat(); }, preset: () => { state.asOf = id; save(); render(); }, clearchat: () => { state.chat = []; save(); renderChat(); }

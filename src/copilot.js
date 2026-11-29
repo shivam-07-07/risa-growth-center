@@ -125,9 +125,9 @@ RULES
       const j = await r.json(); if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; } return j;
     };
     // Resilience: retry transient overload (503/429/high demand) once, then fall back to other models; also fall back on unknown model (404)
-    const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+    const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
     const transient = (e) => e.status === 503 || e.status === 429 || e.status === 500 || /high demand|overloaded|unavailable|try again later|resource.?exhausted|quota|rate/i.test(e.message);
-    const missing = (e) => e.status === 404 || /not found|not supported|unknown model/i.test(e.message);
+    const missing = (e) => e.status === 404 || /not found|not supported|unknown model|no longer available|deprecated|retired/i.test(e.message);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const callWithFallback = async (body) => {
       const models = [cfg.model].concat(FALLBACK_MODELS.filter((m) => m !== cfg.model));
